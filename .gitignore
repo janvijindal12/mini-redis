@@ -1,0 +1,96 @@
+# ==========================================
+# SECRETS AND LOCAL CONFIGURATION
+# ==========================================
+
+# Environment files: never commit real local secrets
+.env
+.env.*
+!.env.example
+
+# Common credential and secret files
+secrets/
+secret/
+credentials/
+.local/
+*.secret
+*.secrets
+*.credentials
+credentials.json
+service-account*.json
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+*.mobileprovision
+
+# ==========================================
+# LOCAL DATA AND PERSISTENCE
+# ==========================================
+
+# Local database files and test data
+data/
+*.dump
+*.snapshot
+*.rdb
+*.aof
+
+# Logs and temporary files
+logs/
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# ==========================================
+# C++ BUILD OUTPUT
+# ==========================================
+
+build/
+cmake-build-*/
+*.o
+*.obj
+*.a
+*.dylib
+*.so
+*.out
+mini-redis
+mini-redis-server
+mini-redis-client
+
+
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+Makefile.generated
+
+
+
+.DS_Store
+.AppleDouble
+.LSOverride
+
+.vscode/
+.idea/
+
+
+.cache/
+coverage/
+
+# Additional local configuration and backups
+*.local
+*.bak
+*.backup
+*.orig
+
+# Local application configuration
+config.local.*
+settings.local.*
