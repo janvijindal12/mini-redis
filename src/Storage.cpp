@@ -4,71 +4,160 @@
 #include <fstream>
 #include <iomanip>
 #include <utility>
+#include <sstream>
 
 using namespace std;
 using namespace chrono;
+
+Storage::Storage(size_t memoryLimit)
+    : maxMemoryBytes(memoryLimit) {}
 
 bool Storage::isExpired(const Entry& entry) const {
     return entry.hasExpiration &&
            system_clock::now() >= entry.expiresAt;
 }
 
+size_t Storage::entryMemory(const string& key, const string& value) const {
+    return key.size() + value.size();
+}
+
+void Storage::removeEntry(unordered_map<string, Entry>::iterator it) {
+    currentMemoryBytes -= entryMemory(it->first, it->second.value);
+    lru.erase(it->second.lruPosition);
+    data.erase(it);
+}
+
+void Storage::makeRecentlyUsed(unordered_map<string, Entry>::iterator it) {
+    lru.splice(lru.begin(), lru, it->second.lruPosition);
+    it->second.lruPosition = lru.begin();
+}
+
+void Storage::removeExpired() {
+    for (auto it = data.begin(); it != data.end();) {
+        if (isExpired(it->second)) {
+            auto current = it++;
+            removeEntry(current);
+        } else {
+            ++it;
+        }
+    }
+}
+
 void Storage::set(const string& key, const string& value) {
+    lock_guard<mutex> lock(storageMutex);
+    auto existing = data.find(key);
+    size_t required = entryMemory(key, value);
+
+    if (required > maxMemoryBytes) return;
+
+    if (existing != data.end()) {
+        removeEntry(existing);
+    }
+
+    removeExpired();
+
+    while (currentMemoryBytes > maxMemoryBytes - required) {
+        auto leastRecentlyUsed = data.find(lru.back());
+        removeEntry(leastRecentlyUsed);
+    }
+
+    lru.push_front(key);
+
     Entry entry;
     entry.value = value;
-    data[key] = entry;
+    entry.lruPosition = lru.begin();
+
+    data.emplace(key, std::move(entry));
+    currentMemoryBytes += required;
 }
 
 void Storage::set(const string& key, const string& value, int ttlSeconds) {
+    lock_guard<mutex> lock(storageMutex);
     if (ttlSeconds <= 0) return;
+
+    auto existing = data.find(key);
+    size_t required = entryMemory(key, value);
+
+    if (required > maxMemoryBytes) return;
+
+    if (existing != data.end()) {
+        removeEntry(existing);
+    }
+
+    removeExpired();
+
+    while (currentMemoryBytes > maxMemoryBytes - required) {
+        auto leastRecentlyUsed = data.find(lru.back());
+        removeEntry(leastRecentlyUsed);
+    }
+
+    lru.push_front(key);
 
     Entry entry;
     entry.value = value;
     entry.hasExpiration = true;
     entry.expiresAt = system_clock::now() + seconds(ttlSeconds);
-    data[key] = entry;
+    entry.lruPosition = lru.begin();
+
+    data.emplace(key, std::move(entry));
+    currentMemoryBytes += required;
 }
 
 bool Storage::get(const string& key, string& value) {
+    lock_guard<mutex> lock(storageMutex);
     auto it = data.find(key);
 
     if (it == data.end()) return false;
 
     if (isExpired(it->second)) {
-        data.erase(it);
+        removeEntry(it);
         return false;
     }
 
     value = it->second.value;
+    makeRecentlyUsed(it);
     return true;
 }
 
 bool Storage::exists(const string& key) {
-    string value;
-    return get(key, value);
-}
+    lock_guard<mutex> lock(storageMutex);
 
-bool Storage::remove(const string& key) {
     auto it = data.find(key);
 
     if (it == data.end()) return false;
 
     if (isExpired(it->second)) {
-        data.erase(it);
+        removeEntry(it);
         return false;
     }
 
-    data.erase(it);
+    makeRecentlyUsed(it);
+    return true;
+}
+
+bool Storage::remove(const string& key) {
+    lock_guard<mutex> lock(storageMutex);
+    auto it = data.find(key);
+
+    if (it == data.end()) return false;
+
+    if (isExpired(it->second)) {
+        removeEntry(it);
+        return false;
+    }
+
+    removeEntry(it);
     return true;
 }
 
 long long Storage::ttl(const string& key) {
+    lock_guard<mutex> lock(storageMutex);
     auto it = data.find(key);
 
     if (it == data.end()) return -2;
 
     if (isExpired(it->second)) {
-        data.erase(it);
+        removeEntry(it);
         return -2;
     }
 
@@ -80,11 +169,12 @@ long long Storage::ttl(const string& key) {
 }
 
 bool Storage::expire(const string& key, int secondsValue) {
+    lock_guard<mutex> lock(storageMutex);
     auto it = data.find(key);
 
     if (it == data.end() || isExpired(it->second) || secondsValue <= 0) {
         if (it != data.end() && isExpired(it->second)) {
-            data.erase(it);
+            removeEntry(it);
         }
         return false;
     }
@@ -97,12 +187,13 @@ bool Storage::expire(const string& key, int secondsValue) {
 }
 
 bool Storage::persist(const string& key) {
+    lock_guard<mutex> lock(storageMutex);
     auto it = data.find(key);
 
     if (it == data.end()) return false;
 
     if (isExpired(it->second)) {
-        data.erase(it);
+        removeEntry(it);
         return false;
     }
 
@@ -113,36 +204,22 @@ bool Storage::persist(const string& key) {
 }
 
 size_t Storage::size() {
-    for (auto it = data.begin(); it != data.end();) {
-        if (isExpired(it->second)) {
-            it = data.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
+    lock_guard<mutex> lock(storageMutex);
+    removeExpired();
     return data.size();
 }
 
 size_t Storage::memoryUsage() {
-    size_t total = 0;
-
-    for (auto it = data.begin(); it != data.end();) {
-        if (isExpired(it->second)) {
-            it = data.erase(it);
-        } else {
-            total += it->first.capacity();
-            total += it->second.value.capacity();
-            total += sizeof(Entry);
-            ++it;
-        }
-    }
-
-    return total;
+    lock_guard<mutex> lock(storageMutex);
+    removeExpired();
+    return currentMemoryBytes;
 }
 
 bool Storage::save(const string& filename) {
+    lock_guard<mutex> lock(storageMutex);
     if (filename.empty()) return false;
+
+    removeExpired();
 
     string temporary = filename + ".tmp";
 
@@ -153,22 +230,17 @@ bool Storage::save(const string& filename) {
 
         file << "MINIREDIS 1\n";
 
-        for (auto it = data.begin(); it != data.end();) {
-            if (isExpired(it->second)) {
-                it = data.erase(it);
-                continue;
-            }
-
+        for (const auto& item : data) {
             long long expiry = -1;
 
-            if (it->second.hasExpiration) {
+            if (item.second.hasExpiration) {
                 expiry = duration_cast<milliseconds>(
-                    it->second.expiresAt.time_since_epoch()
+                    item.second.expiresAt.time_since_epoch()
                 ).count();
             }
 
-            file << quoted(it->first) << ' '
-                 << quoted(it->second.value) << ' '
+            file << quoted(item.first) << ' '
+                 << quoted(item.second.value) << ' '
                  << expiry << '\n';
 
             if (!file) {
@@ -176,8 +248,6 @@ bool Storage::save(const string& filename) {
                 std::remove(temporary.c_str());
                 return false;
             }
-
-            ++it;
         }
 
         file.flush();
@@ -198,6 +268,7 @@ bool Storage::save(const string& filename) {
 }
 
 bool Storage::load(const string& filename) {
+    lock_guard<mutex> lock(storageMutex);
     if (filename.empty()) return false;
 
     ifstream file(filename);
@@ -211,11 +282,34 @@ bool Storage::load(const string& filename) {
     }
 
     unordered_map<string, Entry> recovered;
+    list<string> recoveredLru;
+    string line;
     string key;
     string value;
-    long long expiry;
+    size_t recoveredMemory = 0;
 
-    while (file >> quoted(key) >> quoted(value) >> expiry) {
+    while (getline(file, line)) {
+        istringstream record(line);
+        long long expiry;
+
+        if (!(record >> quoted(key) >> quoted(value) >> expiry)) {
+            return false;
+        }
+
+        record >> ws;
+
+        if (!record.eof() || expiry < -1) {
+            return false;
+        }
+
+        auto existing = recovered.find(key);
+
+        if (existing != recovered.end()) {
+            recoveredMemory -= entryMemory(key, existing->second.value);
+            recoveredLru.erase(existing->second.lruPosition);
+            recovered.erase(existing);
+        }
+
         Entry entry;
         entry.value = value;
 
@@ -227,11 +321,24 @@ bool Storage::load(const string& filename) {
             if (isExpired(entry)) continue;
         }
 
-        recovered[key] = entry;
+        size_t required = entryMemory(key, value);
+
+        if (required > maxMemoryBytes ||
+            recoveredMemory > maxMemoryBytes - required) {
+            return false;
+        }
+
+        recoveredLru.push_front(key);
+        entry.lruPosition = recoveredLru.begin();
+        recovered.emplace(key, std::move(entry));
+        recoveredMemory += required;
     }
 
-    if (!file.eof() || file.bad()) return false;
+    if (file.bad()) return false;
 
     data = std::move(recovered);
+    lru = std::move(recoveredLru);
+    currentMemoryBytes = recoveredMemory;
+
     return true;
 }

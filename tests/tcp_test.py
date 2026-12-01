@@ -130,6 +130,53 @@ try:
     stream.close()
     client.close()
 
+    idle_client, idle_stream = connect()
+    active_client, active_stream = connect()
+
+    check(
+        command(active_stream, "PING") == "PONG",
+        "Active client responds while another client is idle"
+    )
+    check(
+        command(active_stream, "SET shared_multi_client value") == "OK",
+        "Active client writes while another client is idle"
+    )
+    check(
+        command(idle_stream, "GET shared_multi_client") == "value",
+        "Idle client can issue commands after another client"
+    )
+
+    third_client, third_stream = connect()
+
+    active_stream.write(b"SET multi_a alpha\n")
+    third_stream.write(b"SET multi_b beta\n")
+    idle_stream.write(b"SET multi_c gamma\n")
+
+    active_stream.flush()
+    third_stream.flush()
+    idle_stream.flush()
+
+    check(
+        [active_stream.readline().decode().strip(),
+         third_stream.readline().decode().strip(),
+         idle_stream.readline().decode().strip()] == ["OK", "OK", "OK"],
+        "Three active clients write simultaneously"
+    )
+
+    check(command(active_stream, "GET multi_b") == "beta",
+          "First client reads second client's value")
+    check(command(third_stream, "GET multi_c") == "gamma",
+          "Second client reads third client's value")
+    check(command(idle_stream, "GET multi_a") == "alpha",
+          "Third client reads first client's value")
+
+    third_stream.close()
+    third_client.close()
+    idle_stream.close()
+    idle_client.close()
+    active_stream.close()
+    active_client.close()
+
     client, stream = connect()
 
     for i in range(100):

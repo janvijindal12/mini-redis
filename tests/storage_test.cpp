@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <atomic>
+#include <vector>
 
 #include "Storage.h"
 
@@ -96,6 +98,137 @@ int main() {
           value == "value with spaces",
           "Preserve data after failed recovery");
 
+    Storage lruStore(8);
+
+    lruStore.set("a", "111");
+    lruStore.set("b", "222");
+
+    check(lruStore.memoryUsage() == 8, "Memory limit accounting");
+
+    check(lruStore.get("a", value) && value == "111",
+          "GET updates LRU recency");
+
+    lruStore.set("c", "333");
+
+    check(lruStore.get("a", value) && value == "111",
+          "LRU preserves recently accessed key");
+    check(!lruStore.get("b", value),
+          "LRU evicts least recently used key");
+    check(lruStore.get("c", value) && value == "333",
+          "LRU stores newly inserted key");
+    check(lruStore.memoryUsage() == 8,
+          "Memory usage remains within limit after eviction");
+
+    lruStore.set("a", "x");
+    check(lruStore.memoryUsage() == 6,
+          "Updating key adjusts memory accounting");
+
+    check(lruStore.remove("c"), "LRU store deletes key");
+    check(lruStore.memoryUsage() == 2,
+          "Deleting key adjusts memory accounting");
+
+    lruStore.set("oversized", "123456");
+    check(lruStore.memoryUsage() == 2 &&
+          lruStore.get("a", value) && value == "x",
+          "Reject oversized value without losing existing data");
+
+    check(lruStore.save("build/lru_snapshot.rdb"),
+          "Save LRU snapshot");
+
+    Storage tinyStore(1);
+    tinyStore.set("x", "");
+
+    check(!tinyStore.load("build/lru_snapshot.rdb"),
+          "Reject snapshot exceeding memory limit");
+    check(tinyStore.get("x", value) && value.empty(),
+          "Preserve data after oversized snapshot rejection");
+
+    Storage ttlStore(8);
+    ttlStore.set("t", "123", 1);
+    this_thread::sleep_for(seconds(2));
+    check(ttlStore.memoryUsage() == 0,
+          "Expired key releases memory");
+
+
+    {
+        ofstream malformed("build/malformed_snapshot.rdb");
+        malformed << "MINIREDIS 1\n";
+        malformed << "\"valid\" \"value\" -1\n";
+        malformed << "\"broken\" \"record\" invalid\n";
+    }
+
+    Storage malformedStore;
+    malformedStore.set("keep", "original");
+
+    check(!malformedStore.load("build/malformed_snapshot.rdb"),
+          "Reject malformed snapshot record");
+    check(malformedStore.get("keep", value) && value == "original",
+          "Preserve data after malformed snapshot");
+
+    {
+        ofstream duplicate("build/duplicate_snapshot.rdb");
+        duplicate << "MINIREDIS 1\n";
+        duplicate << "\"duplicate\" \"old\" -1\n";
+        duplicate << "\"duplicate\" \"expired\" 0\n";
+    }
+
+    Storage duplicateStore;
+    check(duplicateStore.load("build/duplicate_snapshot.rdb"),
+          "Load snapshot with expired duplicate key");
+    check(!duplicateStore.exists("duplicate"),
+          "Expired duplicate supersedes earlier snapshot value");
+
+    Storage concurrentStore(100000);
+    atomic<bool> concurrentPassed{true};
+    vector<thread> workers;
+
+    const int threadCount = 8;
+    const int keysPerThread = 100;
+
+    for (int i = 0; i < threadCount; ++i) {
+        workers.emplace_back([&, i]() {
+            for (int j = 0; j < keysPerThread; ++j) {
+                string key = "thread_" + to_string(i) + "_key_" + to_string(j);
+                string expected = "value_" + to_string(j);
+                string actual;
+
+                concurrentStore.set(key, expected);
+
+                if (!concurrentStore.get(key, actual) ||
+                    actual != expected ||
+                    !concurrentStore.exists(key) ||
+                    concurrentStore.ttl(key) != -1) {
+                    concurrentPassed.store(false);
+                }
+            }
+        });
+    }
+
+    for (auto& worker : workers) {
+        worker.join();
+    }
+
+    size_t expectedMemory = 0;
+
+    for (int i = 0; i < threadCount; ++i) {
+        for (int j = 0; j < keysPerThread; ++j) {
+            string key = "thread_" + to_string(i) + "_key_" + to_string(j);
+            string expected = "value_" + to_string(j);
+            expectedMemory += key.size() + expected.size();
+        }
+    }
+
+    check(concurrentPassed.load(),
+          "Concurrent SET GET EXISTS and TTL");
+    check(concurrentStore.size() == threadCount * keysPerThread,
+          "Concurrent storage size consistency");
+    check(concurrentStore.memoryUsage() == expectedMemory,
+          "Concurrent memory accounting consistency");
+
+    remove("build/malformed_snapshot.rdb");
+    remove("build/duplicate_snapshot.rdb");
+
+    remove("build/lru_snapshot.rdb");
     remove("build/test_snapshot.rdb");
     remove("build/corrupt_snapshot.rdb");
 
