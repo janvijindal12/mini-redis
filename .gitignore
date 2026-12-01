@@ -1,4 +1,4 @@
-# ==========================================
+c# ==========================================
 # SECRETS AND LOCAL CONFIGURATION
 # ==========================================
 
@@ -94,3 +94,54 @@ coverage/
 # Local application configuration
 config.local.*
 settings.local.*
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+
+# Credentials and private keys
+secrets/
+secret/
+credentials/
+.local/
+*.secret
+*.secrets
+*.credentials
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+
+# Local data and persistence
+data/
+*.dump
+*.snapshot
+*.rdb
+*.aof
+
+# Logs and temporary files
+logs/
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Python environments and cache
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+

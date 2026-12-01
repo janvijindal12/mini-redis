@@ -54,11 +54,12 @@ void Storage::set(const string& key, const string& value) {
         removeEntry(existing);
     }
 
-    removeExpired();
-
-    while (currentMemoryBytes > maxMemoryBytes - required) {
-        auto leastRecentlyUsed = data.find(lru.back());
-        removeEntry(leastRecentlyUsed);
+if (currentMemoryBytes > maxMemoryBytes - required) {
+        removeExpired();
+        while (currentMemoryBytes > maxMemoryBytes - required) {
+            auto leastRecentlyUsed = data.find(lru.back());
+            removeEntry(leastRecentlyUsed);
+        }
     }
 
     lru.push_front(key);
@@ -84,11 +85,12 @@ void Storage::set(const string& key, const string& value, int ttlSeconds) {
         removeEntry(existing);
     }
 
-    removeExpired();
-
-    while (currentMemoryBytes > maxMemoryBytes - required) {
-        auto leastRecentlyUsed = data.find(lru.back());
-        removeEntry(leastRecentlyUsed);
+if (currentMemoryBytes > maxMemoryBytes - required) {
+        removeExpired();
+        while (currentMemoryBytes > maxMemoryBytes - required) {
+            auto leastRecentlyUsed = data.find(lru.back());
+            removeEntry(leastRecentlyUsed);
+        }
     }
 
     lru.push_front(key);
